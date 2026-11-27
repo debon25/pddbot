@@ -66,6 +66,18 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, self.api.await_count)
         self.assertEqual(2, len(self.state.history))
 
+    async def test_empty_planning_object_requires_one_complete_final_answer(self):
+        self.api.side_effect = [self.response(json.dumps({'answer': '', 'explanation': '', 'citations': []})),
+                                self.response(json.dumps(self.valid))]
+        result = await self.engine.answer(self.state, SUGGESTIONS['qs_traps'], contextual=True)
+        self.assertIn('Остановка запрещена', result)
+        self.assertEqual(2, self.api.await_count)
+
+    async def test_plain_text_question_does_not_show_model_invented_recognition(self):
+        self.api.return_value = self.response(json.dumps(self.valid))
+        result = await self.engine.answer(self.state, 'Остановка в 10 метрах после перехода?')
+        self.assertNotIn('Распознано — проверьте', result)
+
     async def test_voice_shows_exact_transcription_instead_of_model_paraphrase(self):
         self.valid['observation'] = 'Модель изменила вопрос'
         self.api.return_value = self.response(json.dumps(self.valid))

@@ -36,8 +36,8 @@ async def main():
         for chunk in html_chunks('Проверка кнопки «Типичные ошибки» с GitHub.\n\n' + result):
             await bot.send_message(chat_id=config['ALLOWED_USER_ID'], text=chunk, parse_mode='HTML')
         print('server_followup_probe: typical_errors_delivered_to_owner')
-    except UserError:
-        print('server_ai_probe: free_service_unavailable')
+    except UserError as exc:
+        print('server_ai_probe: controlled_failure reason=' + str(exc))
         await bot.send_message(chat_id=config['ALLOWED_USER_ID'], text=
             'Проверка первого запуска: Telegram с GitHub доступен. Бесплатный ИИ сейчас не завершил контрольный ответ; запуск бота продолжается.')
         print('server_telegram_probe: delivered_status_to_owner')

@@ -131,6 +131,18 @@ class OpenRouterTests(unittest.IsolatedAsyncioTestCase):
                                 fallback=fallback,session=session),session
     async def test_paid_models_rejected(self):
         with self.assertRaises(ValueError):OpenRouterEngine('key','paid/model',self.rules)
+    async def test_invalid_early_answer_gets_final_schema_without_tools(self):
+        rule=self.rules.by_key['pdd:143.3']
+        answer={'answer':'Запрещено','explanation':'10 метров меньше 15.','citations':[
+                {'section':'pdd','point':'143.3','quote':rule.text}]}
+        engine,session=self.engine([
+            Response(data={'choices':[{'message':{'content':'Типичные ошибки: обычный текст'}}],'usage':{'cost':0}}),
+            Response(data={'choices':[{'message':{'content':json.dumps(answer)}}],'usage':{'cost':0}})])
+        state=State(history=[gt.Content(role='model',parts=[gt.Part.from_text(text=json.dumps(answer))])])
+        await engine.answer(state,'Какие возможны ошибки в предыдущей задаче?',contextual=True)
+        self.assertNotIn('response_format',session.requests[0][2]['json'])
+        self.assertEqual('json_schema',session.requests[1][2]['json']['response_format']['type'])
+        self.assertNotIn('tools',session.requests[1][2]['json'])
     async def test_free_routing_and_tool_call_roundtrip(self):
         rule=self.rules.by_key['pdd:143.3']
         answer={'answer':'Запрещено','explanation':'10 метров меньше 15.','citations':[
@@ -145,14 +157,14 @@ class OpenRouterTests(unittest.IsolatedAsyncioTestCase):
         payload=session.requests[1][2]['json']
         self.assertEqual({'prompt':0,'completion':0,'request':0},payload['provider']['max_price'])
         self.assertTrue(payload['reasoning']['enabled'])
-        self.assertEqual('json_schema',session.requests[0][2]['json']['response_format']['type'])
-        self.assertEqual('json_schema',payload['response_format']['type'])
+        self.assertNotIn('response_format',session.requests[0][2]['json'])
+        self.assertNotIn('response_format',payload)
         tool=next(m for m in payload['messages'] if m['role']=='tool')
         self.assertEqual('call_1',tool['tool_call_id'])
     async def test_quota_switches_to_free_fallback_only(self):
         engine,session=self.engine([Response(429,{'error':{'code':429}}),Response(data={
             'choices':[{'message':{'content':'{}'}}],'usage':{'cost':0}})],fallback=['google/gemma-4-31b-it:free'])
-        await engine.generate([gt.Content(role='user',parts=[gt.Part.from_text(text='x')])])
+        await engine.generate([gt.Content(role='user',parts=[gt.Part.from_text(text='x')])],final=True)
         self.assertEqual(2,len(session.requests))
         self.assertTrue(all(r[2]['json']['model'].endswith(':free') for r in session.requests))
         self.assertEqual('json_object',session.requests[1][2]['json']['response_format']['type'])

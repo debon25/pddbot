@@ -118,10 +118,12 @@ class OpenRouterEngine(Engine):
             payload = {'model': model, 'messages': self.messages(contents), 'temperature': 0.2,
                        'max_tokens': 5000, 'reasoning': {'enabled': True, 'max_tokens': 1024},
                        'provider': {'max_price': {'prompt': 0, 'completion': 0, 'request': 0}}}
-            # Answers can arrive in any round, including callbacks without tool calls.
-            payload['response_format'] = {'type': 'json_schema', 'json_schema': {
-                'name': 'pdd_answer', 'strict': True, 'schema': strict_answer_schema()}} if model in self.schema_models else {'type': 'json_object'}
-            if not final:
+            # Retrieval must remain able to emit tool calls; enforce the answer
+            # schema only when finalizing or repairing an early malformed answer.
+            if final:
+                payload['response_format'] = {'type': 'json_schema', 'json_schema': {
+                    'name': 'pdd_answer', 'strict': True, 'schema': strict_answer_schema()}} if model in self.schema_models else {'type': 'json_object'}
+            else:
                 payload['tools'] = [{'type': 'function', 'function': {
                     'name': t.name, 'description': t.description,
                     'parameters': t.parameters_json_schema}} for t in TOOLS.function_declarations]

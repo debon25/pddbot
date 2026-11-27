@@ -153,6 +153,8 @@ class Engine:
             result.answer = ''
             # An uncertain question must not accidentally reveal a generated solution.
             result.question, result.options = '', []
+        elif not result.answer and not result.explanation and not result.citations:
+            raise AnswerFormatError('Модель вернула незавершённый ответ. Попробуйте ещё раз.')
         elif not citations or not result.answer:
             raise UserError('Не найдено достаточного обоснования в базе ПДД. Уточните условия вопроса.')
         return result, citations
@@ -259,6 +261,8 @@ class Engine:
                             state.image_refs.clear()
                         elif contextual and not recheck and not media:
                             result.observation = previous_observation
+                        elif not media and not recheck:
+                            result.observation = ''
                         rendered = render_answer(result.model_dump(), citations, self.source_status)
                         # Persist only a short text summary, never tool traces or user media.
                         summary = prompt[:2500] + ('\nРаспознано: ' + result.observation if result.observation else '')
