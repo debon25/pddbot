@@ -7,6 +7,10 @@ on:
         description: Verify one controlled process crash on first deployment
         type: boolean
         default: false
+      short_shift:
+        description: Three-minute acceptance shift, then automatic normal shift
+        type: boolean
+        default: false
   schedule:
     - cron: '7,22,37,52 * * * *'
 
@@ -37,6 +41,7 @@ jobs:
           python -m pip check
           python -m unittest discover -s tests -q
       - name: Cache local speech model
+        id: speech-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/huggingface/hub
@@ -47,6 +52,12 @@ jobs:
           WHISPER_MODEL: small
           HF_HUB_DISABLE_TELEMETRY: '1'
           HF_HUB_DISABLE_XET: '1'
+      - name: Save prepared speech cache before long polling
+        if: steps.speech-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: whisper-small-536b066-cpu-v1
       - name: First deployment free AI and Telegram probe
         if: inputs.verify_restart
         run: python -u tools/server_probe.py
@@ -67,7 +78,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AI_PROVIDER: openrouter
           ENABLE_AI_REQUESTS: 'true'
-          MAX_RUN_SECONDS: '19800'
+          MAX_RUN_SECONDS: ${{ inputs.short_shift && '180' || '19800' }}
           PDD_VERIFY_RESTART: ${{ inputs.verify_restart && 'true' || 'false' }}
           WHISPER_MODEL: small
           HF_HUB_DISABLE_TELEMETRY: '1'
