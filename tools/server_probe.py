@@ -8,6 +8,7 @@ from pddbot.app import settings, telegram_session, ROOT
 from pddbot.ai import State, UserError
 from pddbot.openrouter import OpenRouterEngine
 from pddbot.rules import Rules
+from pddbot.runtime import SUGGESTIONS
 
 
 async def main():
@@ -18,7 +19,8 @@ async def main():
     try:
         await bot.get_me()
         await engine.preflight()
-        result = await engine.answer(State(),
+        state = State()
+        result = await engine.answer(state,
             'Можно ли преднамеренно остановиться на дороге в 10 метрах после пешеходного перехода?')
         if '143.3' not in result or 'запрещ' not in result.lower():
             print('server_ai_probe: answer_requires_review')
@@ -30,6 +32,10 @@ async def main():
         for chunk in html_chunks(notice):
             await bot.send_message(chat_id=config['ALLOWED_USER_ID'], text=chunk, parse_mode='HTML')
         print('server_telegram_probe: delivered_to_owner')
+        result = await engine.answer(state, SUGGESTIONS['qs_traps'], contextual=True)
+        for chunk in html_chunks('Проверка кнопки «Типичные ошибки» с GitHub.\n\n' + result):
+            await bot.send_message(chat_id=config['ALLOWED_USER_ID'], text=chunk, parse_mode='HTML')
+        print('server_followup_probe: typical_errors_delivered_to_owner')
     except UserError:
         print('server_ai_probe: free_service_unavailable')
         await bot.send_message(chat_id=config['ALLOWED_USER_ID'], text=

@@ -291,7 +291,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
                               self.response([gt.Part.from_text(text=json.dumps(self.valid))])]
         state=State()
         result=await self.engine.answer(state,'Можно ли остановиться в 10 м от перехода?')
-        self.assertIn('<tg-spoiler>Запрещена</tg-spoiler>',result)
+        self.assertIn('<b>Ответ</b>\nЗапрещена',result)
         self.assertEqual(2,self.api.await_count)
         self.assertEqual(2,len(state.history))
     async def test_fabricated_citation_rejected(self):

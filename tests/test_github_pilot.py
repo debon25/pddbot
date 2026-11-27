@@ -140,11 +140,13 @@ class OpenRouterTests(unittest.IsolatedAsyncioTestCase):
                 'name':'get_pdd_point','arguments':'{"point_number":"143.3"}'}}]}}],'usage':{'cost':0}}),
             Response(data={'choices':[{'message':{'content':json.dumps(answer)}}],'usage':{'cost':0}})])
         result=await engine.answer(State(),'Остановка в 10 м после перехода?')
-        self.assertIn('<tg-spoiler>Запрещено</tg-spoiler>',result)
+        self.assertIn('<b>Ответ</b>\nЗапрещено',result)
         self.assertEqual(2,len(session.requests))
         payload=session.requests[1][2]['json']
         self.assertEqual({'prompt':0,'completion':0,'request':0},payload['provider']['max_price'])
         self.assertTrue(payload['reasoning']['enabled'])
+        self.assertEqual('json_schema',session.requests[0][2]['json']['response_format']['type'])
+        self.assertEqual('json_schema',payload['response_format']['type'])
         tool=next(m for m in payload['messages'] if m['role']=='tool')
         self.assertEqual('call_1',tool['tool_call_id'])
     async def test_quota_switches_to_free_fallback_only(self):
@@ -153,6 +155,7 @@ class OpenRouterTests(unittest.IsolatedAsyncioTestCase):
         await engine.generate([gt.Content(role='user',parts=[gt.Part.from_text(text='x')])])
         self.assertEqual(2,len(session.requests))
         self.assertTrue(all(r[2]['json']['model'].endswith(':free') for r in session.requests))
+        self.assertEqual('json_object',session.requests[1][2]['json']['response_format']['type'])
     async def test_nonzero_cost_disables_future_requests(self):
         engine,_=self.engine([Response(data={'usage':{'cost':0.01}})])
         with self.assertRaises(UserError):await engine.generate([])

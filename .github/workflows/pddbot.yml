@@ -11,6 +11,10 @@ on:
         description: Three-minute acceptance shift, then automatic normal shift
         type: boolean
         default: false
+      verify_answers:
+        description: Check free answers and follow-up formatting in Telegram
+        type: boolean
+        default: false
   schedule:
     - cron: '7,22,37,52 * * * *'
 
@@ -59,7 +63,7 @@ jobs:
           path: ~/.cache/huggingface/hub
           key: whisper-small-536b066-cpu-v1
       - name: First deployment free AI and Telegram probe
-        if: inputs.verify_restart
+        if: inputs.verify_restart || inputs.verify_answers
         run: python -u tools/server_probe.py
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}

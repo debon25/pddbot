@@ -26,7 +26,7 @@ TOPICS_MAP = {
 }
 SUGGESTIONS = {
     'qs_simple': 'Объясни предыдущую ситуацию проще, как для новичка.',
-    'qs_traps': 'Какие типичные ошибки возможны в этой ситуации? Не выдумывай статистику экзамена.',
+    'qs_traps': 'Разбери предыдущую задачу: назови 2–3 возможные ошибки в этой ситуации и кратко объясни каждую по проверенным правилам. Это возможные ошибки, не статистика экзамена.',
     'qs_why_not': 'Объясни, почему остальные варианты ответа в этой задаче не подходят.',
     'qs_similar': 'Создай один новый учебный вопрос по той же теме, с 3–4 вариантами. Это задание ИИ, не официальный билет.',
     'qs_recheck': 'Повторно распознай фото. Отдельно проверь знаки, таблички, сигналы, поворотники и разметку. Затем заново обоснуй решение правилами. Не угадывай невидимое.',
@@ -42,6 +42,15 @@ TOPICS_KB = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text=name, callback_data=code)] for code, name in TOPICS_MAP.items()])
 
 
+def quick_keyboard(has_image):
+    buttons = {button.callback_data: button for row in QUICK_KB.inline_keyboard for button in row}
+    rows = [[buttons['qs_simple'], buttons['qs_traps']],
+            [buttons['qs_why_not']], [buttons['qs_similar']]]
+    if has_image:
+        rows.append([buttons['qs_recheck']])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 @dataclass
 class Job:
     message: types.Message
@@ -49,6 +58,7 @@ class Job:
     messages: list = field(default_factory=list)
     fresh: bool = False
     recheck: bool = False
+    contextual: bool = False
     album_id: str = ''
     last_arrival: float = field(default_factory=time.monotonic)
     arrival: float = field(default_factory=time.monotonic)
@@ -94,7 +104,7 @@ class Runtime:
         jobs = [{'id': job.id, 'created_at': job.created_at,
                  'message': job.message.model_dump(mode='json', exclude_none=True),
                  'messages': [m.model_dump(mode='json', exclude_none=True) for m in job.messages],
-                 'prompt': job.prompt, 'fresh': job.fresh, 'recheck': job.recheck, 'album_id': job.album_id}
+                 'prompt': job.prompt, 'fresh': job.fresh, 'recheck': job.recheck, 'contextual': job.contextual, 'album_id': job.album_id}
                 for job in self.pending.values()]
         return {'history': history, 'updated_at': self.state.updated_at,
                 'image_refs': self.state.image_refs, 'image_updated_at': self.state.image_updated_at,
@@ -120,6 +130,7 @@ class Runtime:
             job = Job(message=types.Message.model_validate(raw['message']),
                       messages=[types.Message.model_validate(m) for m in raw['messages']],
                       prompt=raw['prompt'], fresh=raw['fresh'], recheck=raw['recheck'],
+                      contextual=raw.get('contextual', False),
                       album_id=raw['album_id'], id=raw['id'], created_at=float(raw['created_at']))
             job.arrival = time.monotonic() - max(0, time.time() - job.created_at)
             if job.message.chat.id != self.allowed_id:
@@ -292,7 +303,8 @@ class Runtime:
             self.state.images = restored
         if len(prompt) > 6000:
             raise UserError('Вопрос слишком длинный. Сократите его до 6000 символов.')
-        text = await self.engine.answer(self.state, prompt, media=media or None, recheck=job.recheck)
+        text = await self.engine.answer(self.state, prompt, media=media or None, recheck=job.recheck,
+                                        contextual=job.contextual, recognized_text=transcription or None)
         if image_refs:
             self.state.image_refs = image_refs
         await self.remove_buttons(job.message.chat.id)
@@ -300,7 +312,7 @@ class Runtime:
         for index, chunk in enumerate(chunks):
             # No plain-text fallback: it would expose spoiler contents.
             sent = await self.bot.send_message(chat_id=job.message.chat.id, text=chunk, parse_mode='HTML',
-                                               reply_markup=QUICK_KB if index == len(chunks) - 1 else None)
+                                               reply_markup=quick_keyboard(bool(self.state.images or self.state.image_refs)) if index == len(chunks) - 1 else None)
             if index == len(chunks) - 1:
                 self.last_inline = sent.message_id
 
@@ -339,7 +351,7 @@ class Runtime:
         if not isinstance(message, types.Message) or not self.allowed(callback.from_user, message.chat):
             await callback.answer()
             return
-        await callback.answer()
+        await callback.answer(text='Готовлю ответ…' if callback.data in SUGGESTIONS or callback.data in TOPICS_MAP else None)
         async with self.reset_lock:
             key = ('callback', callback.id)
             if key in self.seen:
@@ -351,13 +363,16 @@ class Runtime:
                 prompt = 'Создай один учебный вопрос по теме «' + TOPICS_MAP[callback.data] + '» с 3–4 вариантами ответа. Это задание ИИ, не официальный билет.'
                 await self.enqueue(Job(message, prompt, fresh=True))
             elif callback.data in SUGGESTIONS:
+                self.state.expire()
                 if message.message_id != self.last_inline:
                     await self.bot.send_message(chat_id=message.chat.id, text='Эта кнопка устарела. Используйте кнопки под последним ответом.')
                     return
                 if not self.state.history:
                     await self.bot.send_message(chat_id=message.chat.id, text='Сначала пришлите вопрос или фото.')
                     return
-                await self.enqueue(Job(message, SUGGESTIONS[callback.data], recheck=callback.data == 'qs_recheck'))
+                await self.enqueue(Job(message, SUGGESTIONS[callback.data], recheck=callback.data == 'qs_recheck', contextual=True))
+            else:
+                await self.bot.send_message(chat_id=message.chat.id, text='Эта кнопка больше не поддерживается. Используйте меню под последним ответом.')
 
     async def maintenance(self):
         while True:

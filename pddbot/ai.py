@@ -17,6 +17,10 @@ class UserError(RuntimeError):
     """Only these carefully written messages may be shown to the user."""
 
 
+class AnswerFormatError(UserError):
+    """A single format repair is allowed; citation failures are never bypassed."""
+
+
 class Citation(BaseModel):
     model_config = ConfigDict(extra='forbid')
     section: str = 'pdd'
@@ -26,7 +30,7 @@ class Citation(BaseModel):
 
 class Answer(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    observation: str = Field(default='', max_length=3000)
+    observation: str = Field(default='', max_length=6000)
     uncertain: bool = False
     question: str = Field(default='', max_length=3000)
     options: list[str] = Field(default_factory=list, max_length=4)
@@ -56,6 +60,15 @@ citations — проверенные пункты. Никакого HTML/Markdow
 У подпункта обязательно читай parent_context: одинаковые слова могут относиться к разным
 манёврам. Например, запрет разворота не является правилом об остановке. Не используй
 такой подпункт как дополнительное обоснование другого действия.
+Оформление: answer — один короткий прямой ответ. explanation — 2–4 коротких пункта,
+разделённых символом перевода строки; каждый пункт раскрывает одну мысль простыми словами.
+Не повторяй длинные цитаты в explanation: они уже есть в citations. Не добавляй вступление
+и заключение. Для «Типичные ошибки» назови 2–3 возможные ошибки именно в предыдущей
+ситуации и кратко объясни каждую правилами; не выдавай это за статистику ошибок учеников.
+explanation всегда строка, не список/объект. Даже на уточнения отвечай тем же JSON,
+со всеми нужными полями. observation не включает рассуждения и рекомендации.
+Не добавляй к задаче новые обстоятельства и исключения, не подтверждённые найденными
+правилами. В разборе типичных ошибок рассматривай исходную ситуацию, не меняй её условия.
 '''
 
 
@@ -126,7 +139,8 @@ class Engine:
         try:
             result = Answer.model_validate_json(text)
         except (ValidationError, ValueError) as exc:
-            raise UserError('Не удалось получить проверяемый ответ. Попробуйте переформулировать вопрос.') from exc
+            log.warning('answer_format_invalid type=%s', type(exc).__name__)
+            raise AnswerFormatError('Модель не смогла оформить ответ. Нажмите кнопку ещё раз или попробуйте позже.') from exc
         citations = []
         for citation in result.citations:
             rule = retrieved.get(f'{citation.section}:{citation.point}')
@@ -180,14 +194,32 @@ class Engine:
                     raise UserError('Настроенная модель Gemini недоступна. Нужна проверка конфигурации.') from None
                 raise UserError('Сервис ответов временно недоступен. Попробуйте позже.') from None
 
-    async def answer(self, state: State, prompt: str, media=None, recheck=False):
+    async def answer(self, state: State, prompt: str, media=None, recheck=False, contextual=False, recognized_text=None):
         if not self.enabled:
             raise UserError('Разборы ИИ пока отключены. Сначала нужно проверить доступность и бесплатный тариф.')
         state.expire()
         if time.monotonic() < self.cooldown_until:
             raise UserError('Лимит Gemini ещё действует. Повторите позже.')
         retrieved = {}
-        initial = self.evidence(self.rules.search(prompt), retrieved)
+        records = list(self.rules.search(prompt))
+        previous_observation = ''
+        if contextual:
+            for item in reversed(state.history):
+                if item.role != 'model':
+                    continue
+                try:
+                    previous = Answer.model_validate_json(''.join(p.text or '' for p in item.parts or []))
+                except (ValueError, ValidationError):
+                    continue
+                if not previous_observation:
+                    previous_observation = previous.observation
+                for citation in previous.citations:
+                    rule = self.rules.by_key.get(f'{citation.section}:{citation.point}')
+                    if rule and rule.key not in {r.key for r in records}:
+                        records.append(rule)
+                # Only the latest verified answer supplies the preceding scenario.
+                break
+        initial = self.evidence(records, retrieved)
         parts = [gt.Part.from_text(text=prompt + '\nНайденные локальные правила: ' +
                                     json.dumps(initial, ensure_ascii=False))]
         effective_media = media or (state.images if recheck else [])
@@ -199,15 +231,34 @@ class Engine:
             async with asyncio.timeout(self.timeout):
                 # Three rounds of retrieval plus one final response. Two HTTP attempts per round at most.
                 tool_count = 0
+                repair_requested = False
                 for turn in range(4):
-                    response = await self.generate(contents, final=turn == 3)
+                    response = await self.generate(contents, final=turn == 3 or repair_requested)
                     candidate = response.candidates[0] if response.candidates else None
                     if not candidate or not candidate.content:
                         raise UserError('Модель не вернула ответ. Уточните вопрос или попробуйте другое фото.')
                     calls = [p.function_call for p in candidate.content.parts or [] if p.function_call]
                     if not calls:
                         texts = [p.text for p in candidate.content.parts or [] if p.text and not p.thought]
-                        result, citations = self.validate(''.join(texts), retrieved)
+                        try:
+                            result, citations = self.validate(''.join(texts), retrieved)
+                        except AnswerFormatError:
+                            if repair_requested or turn == 3:
+                                raise
+                            repair_requested = True
+                            contents.extend([candidate.content, gt.Content(role='user', parts=[gt.Part.from_text(text=
+                                'Исправь только формат предыдущего ответа: верни один JSON по заданной схеме. '
+                                'explanation — строка с короткими пунктами через \\n. '
+                                'Сохрани смысл, используй только уже найденные правила и точные цитаты.')])])
+                            continue
+                        if recognized_text is not None:
+                            result.observation = recognized_text
+                        elif result.question and not media and not recheck:
+                            result.observation = ''
+                            state.images.clear()
+                            state.image_refs.clear()
+                        elif contextual and not recheck and not media:
+                            result.observation = previous_observation
                         rendered = render_answer(result.model_dump(), citations, self.source_status)
                         # Persist only a short text summary, never tool traces or user media.
                         summary = prompt[:2500] + ('\nРаспознано: ' + result.observation if result.observation else '')

@@ -13,6 +13,22 @@ log = logging.getLogger(__name__)
 DEFAULT_MODELS = ('nvidia/nemotron-3.5-super-vl:free', 'google/gemma-4-31b-it:free')
 
 
+def strict_answer_schema():
+    schema = Answer.model_json_schema()
+    def visit(value):
+        if isinstance(value, dict):
+            value.pop('default', None)
+            if 'properties' in value:
+                value['required'] = list(value['properties'])
+            for child in value.values():
+                visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+    visit(schema)
+    return schema
+
+
 class OpenRouterEngine(Engine):
     provider = 'openrouter'
 
@@ -25,6 +41,7 @@ class OpenRouterEngine(Engine):
         self.session = session
         self.owns_session = session is None
         self.model_cooldowns = {}
+        self.schema_models = {DEFAULT_MODELS[0]}
 
     async def http(self):
         if self.session is None:
@@ -50,6 +67,12 @@ class OpenRouterEngine(Engine):
                 raise UserError('Настроенная модель не принимает изображения.')
             if 'tools' not in model.get('supported_parameters', []):
                 raise UserError('Настроенная модель не поддерживает инструменты проверки ПДД.')
+            if 'response_format' not in model.get('supported_parameters', []):
+                raise UserError('Настроенная модель не поддерживает нужный формат ответов.')
+            if 'structured_outputs' in model.get('supported_parameters', []):
+                self.schema_models.add(name)
+            else:
+                self.schema_models.discard(name)
 
     @staticmethod
     def messages(contents):
@@ -95,10 +118,10 @@ class OpenRouterEngine(Engine):
             payload = {'model': model, 'messages': self.messages(contents), 'temperature': 0.2,
                        'max_tokens': 5000, 'reasoning': {'enabled': True, 'max_tokens': 1024},
                        'provider': {'max_price': {'prompt': 0, 'completion': 0, 'request': 0}}}
-            if final:
-                payload['response_format'] = {'type': 'json_schema', 'json_schema': {
-                    'name': 'pdd_answer', 'strict': True, 'schema': Answer.model_json_schema()}}
-            else:
+            # Answers can arrive in any round, including callbacks without tool calls.
+            payload['response_format'] = {'type': 'json_schema', 'json_schema': {
+                'name': 'pdd_answer', 'strict': True, 'schema': strict_answer_schema()}} if model in self.schema_models else {'type': 'json_object'}
+            if not final:
                 payload['tools'] = [{'type': 'function', 'function': {
                     'name': t.name, 'description': t.description,
                     'parameters': t.parameters_json_schema}} for t in TOOLS.function_declarations]
