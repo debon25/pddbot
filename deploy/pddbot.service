@@ -1,0 +1,35 @@
+[Unit]
+Description=Personal Belarus traffic rules Telegram bot
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=pddbot
+Group=pddbot
+WorkingDirectory=/opt/pddbot/current
+EnvironmentFile=/etc/pddbot.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/pddbot/current/.venv/bin/python /opt/pddbot/current/bot.py
+Restart=on-failure
+RestartSec=10s
+RestartPreventExitStatus=78
+TimeoutStopSec=30s
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pddbot
+StateDirectory=pddbot
+Environment=PDD_RUNTIME_DIR=/var/lib/pddbot
+MemoryMax=512M
+TasksMax=64
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=pddbot
+
+[Install]
+WantedBy=multi-user.target

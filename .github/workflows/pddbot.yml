@@ -1,0 +1,58 @@
+name: PDD personal pilot
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: pddbot-single-poller
+  cancel-in-progress: false
+
+jobs:
+  pilot:
+    if: vars.PDD_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - name: Install locked dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements.lock
+      - name: Offline checks
+        run: |
+          python -m pip check
+          python -m unittest discover -s tests -q
+      - name: Cache local speech model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: whisper-small-536b066-cpu-v1
+      - name: Prepare local voice recognition
+        run: python tools/prepare_voice.py
+        env:
+          WHISPER_MODEL: small
+          HF_HUB_DISABLE_TELEMETRY: '1'
+          HF_HUB_DISABLE_XET: '1'
+      - name: Run one shift with encrypted checkpoints
+        run: python -u tools/github_shift.py
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          ALLOWED_USER_ID: ${{ secrets.ALLOWED_USER_ID }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AI_PROVIDER: openrouter
+          ENABLE_AI_REQUESTS: 'true'
+          MAX_RUN_SECONDS: '19800'
+          WHISPER_MODEL: small
+          HF_HUB_DISABLE_TELEMETRY: '1'
+          HF_HUB_DISABLE_XET: '1'
