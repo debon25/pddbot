@@ -2,6 +2,11 @@ name: PDD personal pilot
 
 on:
   workflow_dispatch:
+    inputs:
+      verify_restart:
+        description: Verify one controlled process crash on first deployment
+        type: boolean
+        default: false
   schedule:
     - cron: '7,22,37,52 * * * *'
 
@@ -42,6 +47,16 @@ jobs:
           WHISPER_MODEL: small
           HF_HUB_DISABLE_TELEMETRY: '1'
           HF_HUB_DISABLE_XET: '1'
+      - name: First deployment free AI and Telegram probe
+        if: inputs.verify_restart
+        run: python -u tools/server_probe.py
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          ALLOWED_USER_ID: ${{ secrets.ALLOWED_USER_ID }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          AI_PROVIDER: openrouter
+          ENABLE_AI_REQUESTS: 'true'
       - name: Run one shift with encrypted checkpoints
         run: python -u tools/github_shift.py
         env:
@@ -53,6 +68,7 @@ jobs:
           AI_PROVIDER: openrouter
           ENABLE_AI_REQUESTS: 'true'
           MAX_RUN_SECONDS: '19800'
+          PDD_VERIFY_RESTART: ${{ inputs.verify_restart && 'true' || 'false' }}
           WHISPER_MODEL: small
           HF_HUB_DISABLE_TELEMETRY: '1'
           HF_HUB_DISABLE_XET: '1'

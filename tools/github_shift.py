@@ -37,6 +37,7 @@ async def run():
         deadline = time.monotonic() + (config['MAX_RUN_SECONDS'] or 19800)
         crashes = 0
         code = 1
+        verify_restart = os.getenv('PDD_VERIFY_RESTART') == 'true'
         while not stopping.is_set() and deadline - time.monotonic() > 5:
             child_env = {k: v for k, v in os.environ.items() if k not in
                          ('GITHUB_TOKEN', 'GH_TOKEN', 'ACTIONS_RUNTIME_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN')}
@@ -44,6 +45,8 @@ async def run():
             child_env['PDD_STATE_PATH'] = str(config['STATE_FILE'])
             child = await asyncio.create_subprocess_exec(sys.executable, '-u', str(ROOT / 'bot.py'),
                                                          cwd=ROOT, env=child_env)
+            log.info('worker_started pid=%d', child.pid)
+            started = time.monotonic()
             wait = asyncio.create_task(child.wait())
             while not wait.done():
                 done, _ = await asyncio.wait([wait, stop_wait], timeout=30, return_when=asyncio.FIRST_COMPLETED)
@@ -53,6 +56,11 @@ async def run():
                     else:
                         child.send_signal(signal.SIGINT)
                     await wait
+                if verify_restart and child.returncode is None and time.monotonic() - started >= 45:
+                    # Explicit, one-time acceptance check selected on manual dispatch.
+                    verify_restart = False
+                    log.warning('restart_probe: terminating child pid=%d once', child.pid)
+                    child.kill()
                 try:
                     await remote.publish()
                 except (StateError, OSError) as exc:
